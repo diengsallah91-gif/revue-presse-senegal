@@ -2,154 +2,19 @@
 import streamlit as st
 import feedparser
 from openai import OpenAI
-from html import unescape
+from datetime import datetime
 
-# ==================================================
-# AFROMIND TV - VERSION 2
-# REVUE DE PRESSE + DEBRIEFING FOOT
-# ==================================================
+# =====================================================
+# CONFIGURATION
+# =====================================================
 
 st.set_page_config(
     page_title="AFROMIND TV",
-    page_icon="🇸🇳",
+    page_icon="📺",
     layout="wide"
 )
 
-# ==================================================
-# MEMOIRE DE SESSION
-# ==================================================
-
-if "script_editor" not in st.session_state:
-    st.session_state.script_editor = ""
-
-if "script_generated" not in st.session_state:
-    st.session_state.script_generated = False
-
-if "last_emission" not in st.session_state:
-    st.session_state.last_emission = ""
-
-# ==================================================
-# IDENTITE VISUELLE
-# ==================================================
-
-st.title("🇸🇳 AFROMIND TV")
-st.subheader("L'information, le football et l'humour à la sénégalaise 😂")
-
-st.markdown("""
-Bienvenue dans ta télévision intelligente.
-
-**Tu diriges la rédaction. L'IA écrit avec toi.
-Gaïndé et Bouki n'ont qu'à bien se tenir !**
-""")
-
-st.divider()
-
-# ==================================================
-# CONFIGURATION OPENAI
-# ==================================================
-
-def obtenir_client():
-    return OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
-
-
-def appeler_ia(client, prompt, max_tokens=8000):
-    response = client.responses.create(
-        model="gpt-6-luna",
-        input=prompt,
-        max_output_tokens=max_tokens
-    )
-    return response.output_text
-
-
-# ==================================================
-# PERSONNAGES
-# ==================================================
-
-personnages = """
-PERSONNAGES PRINCIPAUX :
-
-LE JOURNALISTE :
-- Homme sénégalais.
-- Professionnel, intelligent et crédible.
-- Il garde son sérieux même quand les deux animaux
-  commencent leurs disputes.
-- Il présente les informations et recadre les débats.
-
-GAÏNDE :
-- Lion masculin.
-- Fier, arrogant, attachant et très sûr de lui.
-- Se prend pour le plus intelligent du plateau.
-- Aime donner son avis même quand personne ne le demande.
-- Utilise des comparaisons absurdes et des réparties inattendues.
-
-BOUKI :
-- Hyène féminine.
-- Très intelligente, malicieuse et provocatrice.
-- Possède un humour piquant.
-- Détecte les contradictions de Gaïndé.
-- Le remet à sa place avec des punchlines originales.
-
-DYNAMIQUE :
-- Les trois personnages ont des personnalités différentes.
-- Ils se répondent naturellement.
-- Les échanges doivent être vivants et spontanés.
-- Gaïndé et Bouki peuvent se chamailler.
-- Le journaliste doit pouvoir les interrompre.
-- Ne transforme pas l'émission en simple succession de blagues.
-"""
-
-# ==================================================
-# STYLE HUMORISTIQUE
-# ==================================================
-
-def construire_humour(ton):
-
-    if ton == "Sérieux":
-        return """
-        Ton journalistique professionnel.
-        Humour très limité.
-        Priorité aux informations et à la précision.
-        """
-
-    if ton == "Humoristique":
-        return """
-        OBJECTIF : UN HUMOUR SÉNÉGALAIS EXCEPTIONNEL.
-
-        Il faut faire rire avec intelligence et originalité.
-
-        - Situations de la vie quotidienne sénégalaise.
-        - Références culturelles naturelles.
-        - Expressions wolof pertinentes.
-        - Jeux de mots intelligents.
-        - Ironie, autodérision et surprises.
-        - Répliques courtes avec des chutes inattendues.
-        - Disputes amusantes entre Gaïndé et Bouki.
-        - Humour jamais répétitif.
-
-        Évite les blagues génériques et prévisibles.
-
-        Chaque punchline doit avoir une vraie raison d'exister.
-        Inspire-toi du sujet traité au lieu de raconter
-        des blagues sans rapport avec l'actualité.
-
-        Ne ridiculise jamais les victimes de drames.
-        N'invente jamais de faits pour faire rire.
-        """
-
-    return """
-    JOURNALISME ET COMÉDIE SÉNÉGALAISE.
-
-    Le journaliste reste sérieux et crédible.
-    Gaïndé et Bouki apportent un humour original.
-    Les échanges sont naturels, intelligents et amusants.
-    Les sujets sensibles sont traités avec respect.
-    Les faits restent prioritaires.
-    """
-
-
-# ==================================================
-# SOURCES RSS
-# ==================================================
+MODEL = "gpt-6-luna"
 
 SOURCES_RSS = {
     "Dakaractu": "https://www.dakaractu.com/xml/syndication.rss",
@@ -158,596 +23,537 @@ SOURCES_RSS = {
     "Leral": "https://www.leral.net/xml/syndication.rss"
 }
 
+# =====================================================
+# INITIALISATION DE LA SESSION
+# =====================================================
+
+defaults = {
+    "script_editor": "",
+    "script_generated": False,
+    "last_emission": "",
+    "generation_error": "",
+    "success_message": ""
+}
+
+for key, value in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
+
+
+# =====================================================
+# CLIENT OPENAI
+# =====================================================
+
+def get_client():
+    if "OPENAI_API_KEY" not in st.secrets:
+        raise ValueError(
+            "La clé OPENAI_API_KEY est absente des Secrets Streamlit."
+        )
+
+    return OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
+
+
+def ask_ai(prompt):
+    client = get_client()
+
+    response = client.responses.create(
+        model=MODEL,
+        input=prompt,
+        max_output_tokens=8000
+    )
+
+    result = response.output_text
+
+    if not result:
+        raise ValueError("L'IA n'a retourné aucun texte.")
+
+    return result.strip()
+
+
+# =====================================================
+# ACTUALITÉS RSS
+# =====================================================
 
 @st.cache_data(ttl=600)
-def recuperer_actualites():
-
-    resultats = []
+def get_news():
+    articles = []
 
     for source, url in SOURCES_RSS.items():
-
         try:
-            flux = feedparser.parse(url)
+            feed = feedparser.parse(url)
 
-            for article in flux.entries[:8]:
+            for entry in feed.entries[:8]:
+                title = entry.get("title", "")
+                summary = entry.get("summary", "")
+                link = entry.get("link", "")
 
-                titre = unescape(
-                    getattr(article, "title", "Sans titre")
-                )
-
-                resume = unescape(
-                    getattr(article, "summary", "")
-                )
-
-                lien = getattr(article, "link", "")
-
-                date = getattr(
-                    article, "published", "Date inconnue"
-                )
-
-                if titre and lien:
-                    resultats.append({
+                if title:
+                    articles.append({
                         "source": source,
-                        "titre": titre,
-                        "resume": resume,
-                        "lien": lien,
-                        "date": date
+                        "title": title,
+                        "summary": summary,
+                        "link": link
                     })
 
         except Exception:
             continue
 
-    return resultats
+    return articles
 
 
-# ==================================================
-# CHOIX DE L'EMISSION
-# ==================================================
+def format_news(articles):
+    if not articles:
+        return "Aucune actualité RSS récupérée."
 
-st.header("🎬 1. Choisir ton émission")
+    result = []
 
-emission = st.selectbox(
-    "Quelle émission souhaites-tu préparer ?",
-    [
-        "Revue de presse sénégalaise",
-        "Débriefing football",
-        "Revue de presse + Débriefing foot"
-    ]
-)
-
-langue = st.selectbox(
-    "Langue de présentation",
-    [
-        "Français",
-        "Wolof",
-        "Français + Wolof"
-    ]
-)
-
-ton = st.selectbox(
-    "Ambiance de l'émission",
-    [
-        "Humoristique",
-        "Les deux",
-        "Sérieux"
-    ]
-)
-
-format_emission = st.selectbox(
-    "Format de diffusion",
-    [
-        "YouTube classique",
-        "YouTube Shorts",
-        "Instagram Reels",
-        "TikTok",
-        "Audio"
-    ]
-)
-
-# ==================================================
-# DUREE
-# ==================================================
-
-durees = {
-    "YouTube classique": """
-    Émission longue de 8 à 15 minutes.
-    Développe les sujets, les analyses et les échanges.
-    """,
-
-    "YouTube Shorts": """
-    Vidéo verticale de 30 à 60 secondes.
-    Accroche immédiate et rythme rapide.
-    """,
-
-    "Instagram Reels": """
-    Vidéo verticale de 30 à 90 secondes.
-    Accroche forte et conclusion mémorable.
-    """,
-
-    "TikTok": """
-    Vidéo de 30 à 90 secondes.
-    Rythme dynamique, humour et surprise.
-    """,
-
-    "Audio": """
-    Émission audio avec dialogues naturels,
-    changements de voix et indications sonores.
-    """
-}
-
-# ==================================================
-# ACTUALITES
-# ==================================================
-
-articles_selectionnes = []
-
-if emission in [
-    "Revue de presse sénégalaise",
-    "Revue de presse + Débriefing foot"
-]:
-
-    st.divider()
-    st.header("📰 2. Actualités de la presse")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        if st.button("🔄 Actualiser les actualités"):
-            recuperer_actualites.clear()
-            st.rerun()
-
-    actualites = recuperer_actualites()
-
-    if actualites:
-
-        options = [
-            f"{a['source']} — {a['titre']}"
-            for a in actualites
-        ]
-
-        choix = st.multiselect(
-            "Sélectionne les actualités à traiter",
-            options
+    for article in articles:
+        result.append(
+            f"SOURCE : {article['source']}\n"
+            f"TITRE : {article['title']}\n"
+            f"RÉSUMÉ : {article['summary']}\n"
+            f"Lien : {article['link']}\n"
         )
 
-        for option in choix:
-            index = options.index(option)
-            articles_selectionnes.append(actualites[index])
-
-        with st.expander("Voir toutes les actualités disponibles"):
-
-            for article in actualites:
-                st.markdown(f"**{article['titre']}**")
-                st.caption(
-                    f"{article['source']} | {article['date']}"
-                )
-
-                if article["resume"]:
-                    st.write(article["resume"])
-
-                st.markdown(
-                    f"[Lire l'article original]({article['lien']})"
-                )
-
-                st.divider()
-
-    else:
-        st.warning(
-            "Les flux RSS sont momentanément indisponibles. "
-            "Tu peux utiliser la zone de saisie manuelle."
-        )
-
-# ==================================================
-# INFORMATIONS FOOTBALL
-# ==================================================
-
-if emission in [
-    "Débriefing football",
-    "Revue de presse + Débriefing foot"
-]:
-
-    st.divider()
-    st.header("⚽ 3. Espace football")
-
-    st.write(
-        "Ajoute les matchs, résultats, statistiques, "
-        "performances ou sujets footballistiques."
-    )
-
-    texte_foot = st.text_area(
-        "Informations football",
-        height=180,
-        placeholder="""
-Exemple :
-Match : Sénégal contre ...
-Résultat :
-Buteurs :
-Performances :
-Décisions arbitrales :
-Ton analyse :
-        """,
-        key="texte_foot"
-    )
-
-else:
-    texte_foot = ""
-
-# ==================================================
-# AJOUT MANUEL D'ACTUALITES
-# ==================================================
-
-st.divider()
-st.header("✍️ 4. Ajouter tes propres informations")
-
-texte_manuel = st.text_area(
-    "Colle ici un article, une information ou une analyse :",
-    height=160,
-    key="texte_manuel",
-    placeholder="Ajoute tes informations ici..."
-)
-
-# ==================================================
-# IDEES DU DIRECTEUR ARTISTIQUE
-# ==================================================
-
-st.divider()
-st.header("🎭 5. Tes idées de scénariste")
-
-consignes_personnelles = st.text_area(
-    "Tes instructions pour les personnages",
-    height=120,
-    placeholder="""
-Exemple :
-- Gaïndé doit être très arrogant aujourd'hui.
-- Bouki doit le provoquer davantage.
-- Le journaliste doit les interrompre.
-- Je veux une dispute mémorable sur le football.
-    """,
-    key="consignes_personnelles"
-)
-
-mes_punchlines = st.text_area(
-    "🤣 Tes propres blagues et punchlines",
-    height=120,
-    placeholder="""
-Écris ici tes idées.
-
-Tu peux préciser :
-GAÏNDÉ : ...
-BOUKI : ...
-JOURNALISTE : ...
-    """,
-    key="mes_punchlines"
-)
-
-# ==================================================
-# CONSTRUCTION DES ACTUALITES
-# ==================================================
-
-def construire_contenu():
-
-    contenus = []
-
-    for article in articles_selectionnes:
-
-        contenus.append(f"""
-SOURCE : {article['source']}
-TITRE : {article['titre']}
-RÉSUMÉ : {article['resume']}
-DATE : {article['date']}
-LIEN : {article['lien']}
-""")
-
-    if texte_manuel.strip():
-        contenus.append(
-            "INFORMATIONS AJOUTÉES MANUELLEMENT :\n"
-            + texte_manuel
-        )
-
-    if texte_foot.strip():
-        contenus.append(
-            "INFORMATIONS FOOTBALL :\n"
-            + texte_foot
-        )
-
-    return "\n\n".join(contenus)
+    return "\n".join(result)
 
 
-# ==================================================
-# INSTRUCTIONS DE LANGUE
-# ==================================================
+# =====================================================
+# DIRECTION ARTISTIQUE AFROMIND
+# =====================================================
 
-def construire_langue():
+HUMOR_GUIDE = """
+Tu es le scénariste principal d'AFROMIND TV.
 
-    if langue == "Français":
-        return """
-        Écris en français naturel et vivant.
-        Utilise des expressions sénégalaises pertinentes.
-        """
+Ton objectif : créer un humour sénégalais et africain
+extrêmement original, naturel, surprenant et mémorable.
 
-    if langue == "Wolof":
-        return """
-        Écris en wolof naturel du Sénégal.
-        Évite les traductions mot à mot.
-        Privilégie un wolof vivant et compréhensible.
-        """
+L'humour doit être :
+- Très drôle, avec des punchlines inattendues.
+- Inspiré de la vie quotidienne au Sénégal.
+- Riche en expressions et références locales pertinentes.
+- Intelligent, piquant, absurde et plein de répartie.
+- Naturel, jamais artificiel ni forcé.
+- Compréhensible par le public sénégalais et africain.
 
-    return """
-    Produis deux versions complètes et distinctes :
-    VERSION 1 : français.
-    VERSION 2 : wolof naturel du Sénégal.
+Évite les blagues génériques, les répétitions et les clichés.
+Ne transforme pas chaque phrase en plaisanterie.
+Laisse les moments sérieux respirer.
 
-    Ne mélange pas les langues dans une même version.
-    Conserve les mêmes faits et la même structure.
-    """
+Ne te moque jamais des victimes de drames ou de catastrophes.
+Ne présente jamais une information inventée comme un fait réel.
+
+LES PERSONNAGES :
+
+1. LE JOURNALISTE
+Présentateur professionnel, calme, sérieux et crédible.
+Il essaie de garder le contrôle de l'émission.
+
+2. GAÏNDÉ
+Lion mâle, fier, sûr de lui, parfois prétentieux.
+Il adore faire des comparaisons absurdes et parler avec assurance.
+Il peut se faire ridiculiser sans perdre son caractère.
+
+3. BOUKI
+Hyène femelle, intelligente, provocatrice et très rapide.
+Elle possède des réparties redoutables.
+Elle adore remettre Gaïndé à sa place.
+Ses punchlines doivent surprendre.
+
+IMPORTANT :
+Gaïndé et Bouki doivent avoir une vraie personnalité.
+Ils ne doivent pas simplement raconter des blagues.
+Ils doivent se répondre, se couper, se provoquer et rebondir.
+Chaque intervention doit faire avancer la scène.
+"""
 
 
-# ==================================================
-# GENERATION DU SCRIPT
-# ==================================================
+# =====================================================
+# FONCTION DE GÉNÉRATION
+# =====================================================
 
-st.divider()
-st.header("🚀 6. Générer ton émission")
+def generate_script_callback():
 
-if st.button(
-    "🎬 GÉNÉRER MON ÉMISSION",
-    type="primary",
-    use_container_width=True
-):
+    st.session_state["generation_error"] = ""
+    st.session_state["success_message"] = ""
 
-    contenu = construire_contenu()
+    try:
+        emission = st.session_state.get("emission", "")
+        langue = st.session_state.get("langue", "")
+        ton = st.session_state.get("ton", "")
+        format_video = st.session_state.get("format_video", "")
 
-    if not contenu.strip():
-        st.error(
-            "Ajoute au moins une actualité ou une information football."
-        )
+        football = st.session_state.get("football_input", "")
+        manuel = st.session_state.get("actualites_manuelles", "")
+        direction = st.session_state.get("direction_artistique", "")
+        punchlines = st.session_state.get("punchlines", "")
 
-    else:
+        articles = get_news()
+        actualites_rss = format_news(articles)
 
-        try:
-            client = obtenir_client()
+        prompt = f"""
+{HUMOR_GUIDE}
 
-            prompt = f"""
-Tu es l'équipe de rédaction et de scénarisation
-d'AFROMIND TV, une télévision internet sénégalaise.
+MISSION :
+Écris une émission complète pour AFROMIND TV.
 
-ÉMISSION :
+TYPE D'ÉMISSION :
 {emission}
 
 LANGUE :
-{construire_langue()}
-
-FORMAT :
-{format_emission}
-
-DURÉE :
-{durees[format_emission]}
+{langue}
 
 TON :
-{construire_humour(ton)}
+{ton}
 
-PERSONNAGES :
-{personnages}
+FORMAT :
+{format_video}
 
-CONSIGNES DU DIRECTEUR ARTISTIQUE :
-{consignes_personnelles}
+DATE :
+{datetime.now().strftime("%d/%m/%Y")}
 
-PUNCHLINES FOURNIES PAR LE DIRECTEUR ARTISTIQUE :
-{mes_punchlines}
+ACTUALITÉS RSS DISPONIBLES :
+{actualites_rss}
 
-INFORMATIONS À TRAITER :
-{contenu}
+INFORMATIONS FOURNIES MANUELLEMENT :
+{manuel}
 
-MISSION :
+INFORMATIONS FOOTBALL :
+{football}
 
-1. Trouve un titre original.
-2. Prépare une introduction accrocheuse.
-3. Présente les sujets de manière structurée.
-4. Fais intervenir les personnages naturellement.
-5. Prévois des transitions.
-6. Termine par une conclusion mémorable.
+INSTRUCTIONS DU DIRECTEUR ARTISTIQUE :
+{direction}
 
-Pour le football :
-- Analyse uniquement les informations fournies.
-- Ne fabrique aucun résultat ou statistique.
-- Distingue les faits et les opinions.
-- Autorise les désaccords humoristiques.
+RÉPLIQUES OU IDÉES FOURNIES :
+{punchlines}
 
-Pour la revue de presse :
-- Respecte les sources.
-- Ne transforme pas une hypothèse en fait.
-- Ne prétends pas avoir lu les articles complets
-  si seuls leurs résumés sont fournis.
+CONSIGNES :
+1. Construis une émission cohérente avec une introduction et une conclusion.
+2. Adapte la longueur au format choisi.
+3. Pour YouTube classique, développe davantage les sujets et les échanges.
+4. Pour Shorts, Reels et TikTok, privilégie un rythme rapide et des accroches fortes.
+5. Pour Audio, écris un texte agréable à écouter.
+6. Utilise des dialogues entre le journaliste, Gaïndé et Bouki.
+7. Fais intervenir les personnages de façon naturelle.
+8. Les informations d'actualité doivent rester fidèles aux sources.
+9. N'invente aucun chiffre, citation ou événement.
+10. Si une information manque, signale-le plutôt que de l'inventer.
 
-RÈGLE PRIORITAIRE :
-Les idées et punchlines du directeur artistique
-doivent être intégrées fidèlement.
-Ne les remplace pas par des blagues génériques.
-
-Ne ridiculise jamais les victimes de drames.
-
-Écris un véritable script de télévision,
-avec le nom du personnage avant chaque réplique.
+Le résultat doit être un véritable script prêt à être présenté.
+Ne donne pas d'explications sur ta méthode.
+Commence directement par le titre de l'émission.
 """
 
-            with st.spinner(
-                "Le journaliste, Gaïndé et Bouki préparent l'émission... 😂"
-            ):
+        script = ask_ai(prompt)
 
-                resultat = appeler_ia(client, prompt)
+        st.session_state["script_editor"] = script
+        st.session_state["script_generated"] = True
+        st.session_state["last_emission"] = emission
+        st.session_state["success_message"] = (
+            "Ton émission a été générée avec succès !"
+        )
 
-            st.session_state.script_editor = resultat
-            st.session_state.script_generated = True
-            st.session_state.last_emission = emission
+    except Exception as e:
+        st.session_state["generation_error"] = str(e)
 
-            st.success("Ton émission a été générée !")
 
-        except KeyError:
-            st.error(
-                "Clé API introuvable. Vérifie les Secrets Streamlit."
+# =====================================================
+# AMÉLIORATION DU SCRIPT
+# =====================================================
+
+def improve_script_callback():
+
+    st.session_state["generation_error"] = ""
+    st.session_state["success_message"] = ""
+
+    try:
+        original = st.session_state.get("script_editor", "")
+
+        if not original.strip():
+            raise ValueError("Génère d'abord un script.")
+
+        instructions = st.session_state.get(
+            "demande_amelioration", ""
+        ).strip()
+
+        locked_text = st.session_state.get(
+            "lignes_verrouillees", ""
+        ).strip()
+
+        if not instructions:
+            raise ValueError(
+                "Écris d'abord ce que tu souhaites améliorer."
             )
 
-        except Exception as erreur:
-            st.error("Erreur pendant la génération.")
-            st.code(str(erreur))
+        # Protection exacte des lignes verrouillées
+        protected_script = original
+        locked_pairs = []
 
+        if locked_text:
+            lines = [
+                line.strip()
+                for line in locked_text.splitlines()
+                if line.strip()
+            ]
 
-# ==================================================
-# ATELIER DE MODIFICATION DES DIALOGUES
-# ==================================================
-
-if st.session_state.script_generated:
-
-    st.divider()
-    st.header("✍️ 7. ATELIER DES DIALOGUES AFROMIND")
-
-    st.success(
-        "Tu peux modifier librement le script ci-dessous."
-    )
-
-    script_modifie = st.text_area(
-        "Ton script : modifie les dialogues directement ici",
-        height=600,
-        key="script_editor"
-    )
-
-    st.caption(
-        "Tout ce que tu modifies dans cette zone devient "
-        "ta version de travail."
-    )
-
-    st.subheader("🔒 Répliques à conserver absolument")
-
-    lignes_verrouillees = st.text_area(
-        "Colle ici les répliques que l'IA ne doit jamais modifier",
-        height=120,
-        key="lignes_verrouillees",
-        placeholder="""
-GAÏNDÉ : [ta réplique préférée]
-BOUKI : [ta punchline]
-
-L'IA devra les conserver mot pour mot.
-        """
-    )
-
-    st.subheader("🤖 Demander une amélioration à l'IA")
-
-    demande_amelioration = st.text_area(
-        "Que veux-tu améliorer ?",
-        height=100,
-        key="demande_amelioration",
-        placeholder="""
-Exemple :
-Rends le dialogue entre Gaïndé et Bouki
-beaucoup plus drôle.
-Ne touche pas à mes meilleures répliques.
-        """
-    )
-
-    if st.button(
-        "🤣 AMÉLIORER AVEC L'IA",
-        use_container_width=True
-    ):
-
-        if not script_modifie.strip():
-            st.error("Le script est vide.")
-
-        elif not demande_amelioration.strip():
-            st.warning(
-                "Explique d'abord ce que tu veux améliorer."
-            )
-
-        else:
-
-            try:
-                client = obtenir_client()
-
-                prompt_revision = f"""
-Tu es le scénariste principal d'AFROMIND TV.
-
-Le directeur artistique a déjà modifié le script.
-Tu dois respecter son travail.
-
-SCRIPT ACTUEL :
-{script_modifie}
-
-RÉPLIQUES STRICTEMENT VERROUILLÉES :
-{lignes_verrouillees}
-
-DEMANDE DU DIRECTEUR ARTISTIQUE :
-{demande_amelioration}
-
-RÈGLES :
-
-1. Améliore le script selon la demande.
-2. Conserve les faits et les informations.
-3. Conserve mot pour mot chaque réplique verrouillée.
-4. Ne supprime aucune idée personnelle pertinente.
-5. Ne réécris pas tout si cela n'est pas nécessaire.
-6. Renforce les dialogues et les punchlines.
-7. Garde les personnalités des trois personnages.
-8. N'invente aucune information réelle.
-9. Respecte la langue et le format de l'émission.
-
-Retourne uniquement le script complet révisé.
-"""
-
-                with st.spinner(
-                    "L'IA retravaille ton scénario... 😂"
-                ):
-
-                    nouvelle_version = appeler_ia(
-                        client,
-                        prompt_revision
+            for index, line in enumerate(lines):
+                if line not in protected_script:
+                    raise ValueError(
+                        "Cette ligne verrouillée est introuvable "
+                        "dans le script. Vérifie qu'elle est copiée "
+                        "exactement."
                     )
 
-                st.session_state.script_editor = nouvelle_version
+                token = f"[[AFROMIND_LOCKED_{index}]]"
 
-                st.success(
-                    "Nouvelle version prête ! Vérifie tes répliques."
+                protected_script = protected_script.replace(
+                    line, token
                 )
 
-                st.rerun()
+                locked_pairs.append((token, line))
 
-            except Exception as erreur:
-                st.error("Impossible d'améliorer le script.")
-                st.code(str(erreur))
+        prompt = f"""
+{HUMOR_GUIDE}
 
-    st.divider()
+Tu dois améliorer le script suivant.
 
-    st.subheader("📥 Exporter ton travail")
+DEMANDE DU DIRECTEUR ARTISTIQUE :
+{instructions}
 
+SCRIPT À AMÉLIORER :
+{protected_script}
+
+RÈGLES ABSOLUES :
+- Améliore le rythme, les dialogues et les punchlines.
+- Rends l'humour plus original et plus surprenant.
+- Évite les répétitions.
+- Conserve les informations importantes.
+- Ne détruis pas la structure de l'émission.
+- Ne supprime aucun marqueur [[AFROMIND_LOCKED_...]].
+- Ne modifie jamais les marqueurs protégés.
+- Retourne uniquement le script amélioré.
+"""
+
+        improved = ask_ai(prompt)
+
+        # Vérification des marqueurs avant restauration
+        for token, line in locked_pairs:
+            if token not in improved:
+                raise ValueError(
+                    "L'IA n'a pas conservé un marqueur protégé. "
+                    "Ton script original est conservé. "
+                    "Réessaie l'amélioration."
+                )
+
+        # Restauration exacte des lignes
+        for token, line in locked_pairs:
+            improved = improved.replace(token, line)
+
+        st.session_state["script_editor"] = improved
+        st.session_state["success_message"] = (
+            "Script amélioré ! Tes lignes verrouillées ont été conservées."
+        )
+
+    except Exception as e:
+        st.session_state["generation_error"] = str(e)
+
+
+# =====================================================
+# NOUVELLE ÉMISSION
+# =====================================================
+
+def reset_script_callback():
+    st.session_state["script_editor"] = ""
+    st.session_state["script_generated"] = False
+    st.session_state["last_emission"] = ""
+    st.session_state["generation_error"] = ""
+    st.session_state["success_message"] = ""
+
+
+# =====================================================
+# INTERFACE
+# =====================================================
+
+st.title("📺 AFROMIND TV")
+
+st.subheader(
+    "L'actualité sénégalaise autrement : "
+    "information, football et humour."
+)
+
+st.markdown("---")
+
+st.header("🎬 Préparer une émission")
+
+col1, col2 = st.columns(2)
+
+with col1:
+    st.selectbox(
+        "Type d'émission",
+        [
+            "Revue de presse sénégalaise",
+            "Débriefing football",
+            "Revue de presse + Débriefing foot"
+        ],
+        key="emission"
+    )
+
+    st.selectbox(
+        "Langue",
+        [
+            "Français",
+            "Wolof",
+            "Français + Wolof"
+        ],
+        key="langue"
+    )
+
+with col2:
+    st.selectbox(
+        "Ton de l'émission",
+        [
+            "Humoristique",
+            "Les deux",
+            "Sérieux"
+        ],
+        key="ton"
+    )
+
+    st.selectbox(
+        "Format de diffusion",
+        [
+            "YouTube classique",
+            "YouTube Shorts",
+            "Instagram Reels",
+            "TikTok",
+            "Audio"
+        ],
+        key="format_video"
+    )
+
+st.markdown("---")
+
+st.header("⚽ Informations football")
+
+st.text_area(
+    "Matchs, résultats, transferts, équipes, joueurs...",
+    key="football_input",
+    height=120,
+    placeholder="Exemple : Sénégal - Maroc, résultats, actualités..."
+)
+
+st.header("📰 Actualités supplémentaires")
+
+st.text_area(
+    "Ajoute ici des articles ou informations que tu souhaites utiliser.",
+    key="actualites_manuelles",
+    height=150
+)
+
+st.header("🎭 Direction artistique")
+
+st.text_area(
+    "Tes instructions pour cette émission",
+    key="direction_artistique",
+    height=100,
+    placeholder="Exemple : plus de débats entre Gaïndé et Bouki..."
+)
+
+st.text_area(
+    "Tes punchlines et idées personnelles",
+    key="punchlines",
+    height=100,
+    placeholder="Ajoute ici tes meilleures idées..."
+)
+
+st.markdown("---")
+
+st.header("🚀 Génération de l'émission")
+
+st.button(
+    "GÉNÉRER MON ÉMISSION",
+    type="primary",
+    use_container_width=True,
+    on_click=generate_script_callback
+)
+
+# =====================================================
+# MESSAGES
+# =====================================================
+
+if st.session_state.get("generation_error"):
+    st.error(st.session_state["generation_error"])
+
+if st.session_state.get("success_message"):
+    st.success(st.session_state["success_message"])
+
+# =====================================================
+# ÉDITEUR DE SCRIPT
+# =====================================================
+
+st.markdown("---")
+st.header("✍️ Studio de montage du script")
+
+st.caption(
+    "Tu peux modifier librement ton script directement dans cette zone."
+)
+
+# Les boutons sont placés AVANT le widget script_editor.
+# Leurs callbacks s'exécutent avant sa création lors du rerun.
+
+st.text_area(
+    "Répliques à conserver absolument",
+    key="lignes_verrouillees",
+    height=100,
+    placeholder="Colle ici les lignes exactes à protéger, une par ligne."
+)
+
+st.text_area(
+    "Que veux-tu améliorer ?",
+    key="demande_amelioration",
+    height=100,
+    placeholder=(
+        "Exemple : rends Gaïndé et Bouki encore plus drôles, "
+        "avec des punchlines sénégalaises inattendues."
+    )
+)
+
+st.button(
+    "😂 AMÉLIORER AVEC L'IA",
+    use_container_width=True,
+    on_click=improve_script_callback
+)
+
+st.button(
+    "🆕 COMMENCER UNE NOUVELLE ÉMISSION",
+    use_container_width=True,
+    on_click=reset_script_callback
+)
+
+# Le widget est créé après les callbacks.
+st.text_area(
+    "SCRIPT DE TON ÉMISSION",
+    key="script_editor",
+    height=650
+)
+
+# =====================================================
+# TÉLÉCHARGEMENT
+# =====================================================
+
+current_script = st.session_state.get("script_editor", "")
+
+if current_script.strip():
     st.download_button(
-        "Télécharger le script final",
-        data=st.session_state.script_editor,
-        file_name="afromind_tv_script.txt",
+        label="📥 TÉLÉCHARGER LE SCRIPT",
+        data=current_script,
+        file_name="AFROMIND_TV_script.txt",
         mime="text/plain",
         use_container_width=True
     )
 
-    if st.button(
-        "🗑️ Commencer une nouvelle émission",
-        use_container_width=True
-    ):
+st.markdown("---")
 
-        st.session_state.script_editor = ""
-        st.session_state.script_generated = False
-        st.session_state.last_emission = ""
-
-        st.rerun()
-
-
-# ==================================================
-# FIN
-# ==================================================
-
-st.divider()
-
-st.markdown("""
-### 🇸🇳 AFROMIND TV
-
-**Une télévision. Plusieurs émissions. Une seule ambition :
-raconter le Sénégal et le monde autrement.**
-
-Le directeur artistique garde toujours le dernier mot. 😂
-""")
+st.caption(
+    "AFROMIND TV © 2026 — L'information avec une touche africaine."
+)
